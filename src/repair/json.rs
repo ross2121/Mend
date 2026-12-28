@@ -80,7 +80,7 @@ fn normalize(src: &str) -> String {
                 out.push(c);
                 i += 1;
             }
-            c if c.is_whitespace() => {
+            c if c.is_whitespace() || c == ';' => {
                 i += 1;
             }
             c if c == '-' || c.is_ascii_digit() => {

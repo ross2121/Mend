@@ -333,6 +333,13 @@ mod tests {
     }
 
     #[test]
+    fn plain_json_with_stray_semicolon() {
+        let (c, _, f) = one("{\"name\":\"bash\",\"parameters\":{\"command\":\"ls\",\"env\":[{\"k\":\"v\"}]};}");
+        assert_eq!((c.name.as_str(), f), ("bash", "json"));
+        assert_eq!(c.arguments, json!({"command": "ls", "env": [{"k": "v"}]}));
+    }
+
+    #[test]
     fn no_tools_no_extraction() {
         assert!(extract("<tool_call>{\"name\":\"bash\"}</tool_call>", &ToolSet::default()).is_none());
     }

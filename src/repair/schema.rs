@@ -64,7 +64,7 @@ impl ToolSet {
 }
 
 const ALIASES: &[&[&str]] = &[
-    &["path", "file", "filepath", "filename", "fp", "pathname", "targetfile"],
+    &["path", "file", "filepath", "filename", "fp", "f", "pathname", "targetfile"],
     &["content", "contents", "text", "body", "data", "filecontent", "filetext"],
     &["command", "cmd", "shell", "script"],
     &["pattern", "regex", "query", "search"],
@@ -279,6 +279,8 @@ mod tests {
         let c = check_call(&tools(), "read_file", json!({"file": "a.rs"})).unwrap();
         assert_eq!(c.arguments, json!({"path": "a.rs"}));
         assert!(c.fixes.contains(&"argument_alias"));
+        let c = check_call(&tools(), "read_file", json!({"f": "a.rs"})).unwrap();
+        assert_eq!(c.arguments, json!({"path": "a.rs"}));
         let c = check_call(&tools(), "bash", json!({"cmd": "ls"})).unwrap();
         assert_eq!(c.arguments, json!({"command": "ls"}));
     }

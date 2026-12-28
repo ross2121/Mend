@@ -1,3 +1,4 @@
+mod anthropic;
 mod config;
 mod proxy;
 mod repair;
@@ -28,6 +29,8 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/v1/chat/completions", post(proxy::chat))
         .route("/chat/completions", post(proxy::chat))
+        .route("/v1/messages", post(anthropic::messages))
+        .route("/v1/messages/count_tokens", post(anthropic::count_tokens))
         .route("/v1/models", get(proxy::models))
         .route("/models", get(proxy::models))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))

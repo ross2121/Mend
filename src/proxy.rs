@@ -24,7 +24,11 @@ pub type Shared = Arc<AppState>;
 fn auth(state: &AppState, headers: &HeaderMap) -> Option<String> {
     match &state.cfg.api_key {
         Some(k) => Some(format!("Bearer {k}")),
-        None => headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(String::from),
+        None => headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+            .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(|k| format!("Bearer {k}"))),
     }
 }
 

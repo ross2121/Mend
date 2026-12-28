@@ -144,12 +144,19 @@ pub fn check_call(tools: &ToolSet, raw_name: &str, raw_args: Value) -> Result<Ch
 
     let mut args = match raw_args {
         Value::Object(m) => m,
-        Value::String(s) => match parse_lenient(&s) {
-            Some(Value::Object(m)) => {
-                fixes.push("arguments_json");
-                m
-            }
-            _ => return Err(format!("Arguments for `{}` are not a JSON object.", def.name)),
+        Value::String(s) if s.trim().is_empty() => {
+            fixes.push("arguments_missing");
+            Map::new()
+        }
+        Value::String(s) => match serde_json::from_str::<Value>(&s) {
+            Ok(Value::Object(m)) => m,
+            _ => match parse_lenient(&s) {
+                Some(Value::Object(m)) => {
+                    fixes.push("arguments_json");
+                    m
+                }
+                _ => return Err(format!("Arguments for `{}` are not a JSON object.", def.name)),
+            },
         },
         Value::Null => {
             fixes.push("arguments_missing");
@@ -255,6 +262,14 @@ mod tests {
     fn string_arguments_are_parsed() {
         let c = check_call(&tools(), "bash", json!("{'command': 'ls', 'env': {}}")).unwrap();
         assert_eq!(c.arguments, json!({"command": "ls", "env": {}}));
+        assert!(c.fixes.contains(&"arguments_json"));
+    }
+
+    #[test]
+    fn valid_string_arguments_need_no_fix() {
+        let c = check_call(&tools(), "bash", json!("{\"command\": \"ls\"}")).unwrap();
+        assert_eq!(c.arguments, json!({"command": "ls"}));
+        assert!(c.fixes.is_empty());
     }
 
     #[test]

@@ -63,6 +63,18 @@ impl ToolSet {
     }
 }
 
+const ALIASES: &[&[&str]] = &[
+    &["path", "file", "filepath", "filename", "fp", "pathname", "targetfile"],
+    &["content", "contents", "text", "body", "data", "filecontent", "filetext"],
+    &["command", "cmd", "shell", "script"],
+    &["pattern", "regex", "query", "search"],
+];
+
+fn synonyms(a: &str, b: &str) -> bool {
+    let (a, b) = (canonical(a), canonical(b));
+    ALIASES.iter().any(|group| group.contains(&a.as_str()) && group.contains(&b.as_str()))
+}
+
 fn canonical(name: &str) -> String {
     let name = name.trim();
     let name = name.strip_prefix("functions.").unwrap_or(name);
@@ -174,6 +186,10 @@ pub fn check_call(tools: &ToolSet, raw_name: &str, raw_args: Value) -> Result<Ch
                     let v = args.remove(&key).unwrap_or(Value::Null);
                     args.insert(real.clone(), v);
                     fixes.push("argument_name");
+                } else if let Some(real) = props.keys().find(|p| !args.contains_key(*p) && synonyms(p, &key)) {
+                    let v = args.remove(&key).unwrap_or(Value::Null);
+                    args.insert(real.clone(), v);
+                    fixes.push("argument_alias");
                 }
             }
         }
@@ -256,6 +272,21 @@ mod tests {
         assert!(c.fixes.contains(&"tool_name"));
         assert!(c.fixes.contains(&"argument_name"));
         assert!(c.fixes.contains(&"argument_type"));
+    }
+
+    #[test]
+    fn maps_common_argument_synonyms() {
+        let c = check_call(&tools(), "read_file", json!({"file": "a.rs"})).unwrap();
+        assert_eq!(c.arguments, json!({"path": "a.rs"}));
+        assert!(c.fixes.contains(&"argument_alias"));
+        let c = check_call(&tools(), "bash", json!({"cmd": "ls"})).unwrap();
+        assert_eq!(c.arguments, json!({"command": "ls"}));
+    }
+
+    #[test]
+    fn synonyms_never_overwrite_present_arguments() {
+        let c = check_call(&tools(), "read_file", json!({"path": "a.rs", "file": "b.rs"})).unwrap();
+        assert_eq!(c.arguments["path"], json!("a.rs"));
     }
 
     #[test]

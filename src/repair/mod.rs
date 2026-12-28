@@ -171,10 +171,10 @@ mod tests {
     #[test]
     fn rejected_calls_keep_argument_names_only() {
         let mut choice = json!({"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"cmd\": \"rm -rf secret\", \"cwd\": \"/home\"}"}}
+            {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"line\": \"rm -rf secret\", \"cwd\": \"/home\"}"}}
         ]}});
         let r = repair_choice(&mut choice, &tools(), &mut 0);
-        assert_eq!(r.rejected, vec!["bash(cmd,cwd)"]);
+        assert_eq!(r.rejected, vec!["bash(cwd,line)"]);
     }
 
     #[test]

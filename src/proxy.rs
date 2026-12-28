@@ -84,6 +84,7 @@ fn repair_response(resp: &mut Value, tools: &ToolSet) -> Report {
         merged.format = merged.format.or(r.format);
         merged.fixes.extend(r.fixes);
         merged.errors.extend(r.errors);
+        merged.rejected.extend(r.rejected);
     }
     merged.fixes.sort_unstable();
     merged.fixes.dedup();
@@ -151,7 +152,12 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
             msgs.extend(feedback(&raw, &report.errors));
         }
         if first_report.is_none() {
-            first_report = Some(Report { format: report.format, fixes: report.fixes.clone(), errors: report.errors.clone() });
+            first_report = Some(Report {
+                format: report.format,
+                fixes: report.fixes.clone(),
+                errors: report.errors.clone(),
+                rejected: report.rejected.clone(),
+            });
         }
         last = Some((raw, fixed, report));
     }
@@ -185,7 +191,9 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
         (true, false, true) => "repaired",
         (true, false, false) => "clean",
     };
-    let errors = first_report.map(|r| r.errors).unwrap_or_else(|| report.errors.clone());
+    let (errors, rejected) = first_report
+        .map(|r| (r.errors, r.rejected))
+        .unwrap_or_else(|| (report.errors.clone(), report.rejected.clone()));
     tracing::info!(model, outcome, attempts, fallback, format = ?report.format, fixes = ?report.fixes, "chat");
     telemetry::record(
         state.cfg.log_path.as_deref(),
@@ -200,6 +208,7 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
             format: report.format,
             fixes: report.fixes.clone(),
             errors,
+            rejected,
             outcome,
             latency_ms: started.elapsed().as_millis() as u64,
         },

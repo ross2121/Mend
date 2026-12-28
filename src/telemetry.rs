@@ -15,6 +15,8 @@ pub struct Event {
     pub format: Option<&'static str>,
     pub fixes: Vec<&'static str>,
     pub errors: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<String>,
     pub outcome: &'static str,
     pub latency_ms: u64,
 }

@@ -12,6 +12,7 @@ pub struct Report {
     pub format: Option<&'static str>,
     pub fixes: Vec<&'static str>,
     pub errors: Vec<String>,
+    pub rejected: Vec<String>,
 }
 
 impl Report {
@@ -41,6 +42,7 @@ pub fn repair_choice(choice: &mut Value, tools: &ToolSet, seq: &mut u32) -> Repo
             let name = call.pointer("/function/name").and_then(Value::as_str).unwrap_or_default();
             let args = call.pointer("/function/arguments").cloned().unwrap_or(Value::Null);
             let id = call.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+            let seen = shape(name, &args);
             match check_call(tools, name, args) {
                 Ok(c) => {
                     report.fixes.extend(c.fixes);
@@ -50,7 +52,10 @@ pub fn repair_choice(choice: &mut Value, tools: &ToolSet, seq: &mut u32) -> Repo
                     });
                     repaired.push(tool_call(id, &c.name, &c.arguments));
                 }
-                Err(e) => report.errors.push(e),
+                Err(e) => {
+                    report.errors.push(e);
+                    report.rejected.push(seen);
+                }
             }
         }
     } else {
@@ -60,12 +65,16 @@ pub fn repair_choice(choice: &mut Value, tools: &ToolSet, seq: &mut u32) -> Repo
         };
         report.format = Some(extraction.format);
         for raw in extraction.calls {
+            let seen = shape(&raw.name, &raw.arguments);
             match check_call(tools, &raw.name, raw.arguments) {
                 Ok(c) => {
                     report.fixes.extend(c.fixes);
                     repaired.push(tool_call(next_id(seq), &c.name, &c.arguments));
                 }
-                Err(e) => report.errors.push(e),
+                Err(e) => {
+                    report.errors.push(e);
+                    report.rejected.push(seen);
+                }
             }
         }
         if report.errors.is_empty() {
@@ -85,6 +94,19 @@ pub fn repair_choice(choice: &mut Value, tools: &ToolSet, seq: &mut u32) -> Repo
     report.fixes.sort_unstable();
     report.fixes.dedup();
     report
+}
+
+fn shape(name: &str, args: &Value) -> String {
+    let parsed = match args {
+        Value::String(s) => json::parse_lenient(s),
+        v => Some(v.clone()),
+    };
+    let keys = match parsed {
+        Some(Value::Object(m)) => m.keys().cloned().collect::<Vec<_>>().join(","),
+        Some(Value::Null) | None => String::new(),
+        Some(_) => "?".into(),
+    };
+    format!("{}({})", name.trim(), keys)
 }
 
 fn next_id(seq: &mut u32) -> String {
@@ -142,7 +164,17 @@ mod tests {
         let before = choice.clone();
         let r = repair_choice(&mut choice, &tools(), &mut 0);
         assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.rejected, vec!["rm()"]);
         assert_eq!(choice, before);
+    }
+
+    #[test]
+    fn rejected_calls_keep_argument_names_only() {
+        let mut choice = json!({"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"cmd\": \"rm -rf secret\", \"cwd\": \"/home\"}"}}
+        ]}});
+        let r = repair_choice(&mut choice, &tools(), &mut 0);
+        assert_eq!(r.rejected, vec!["bash(cmd,cwd)"]);
     }
 
     #[test]

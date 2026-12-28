@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use schema::{ToolSet, check_call};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct Report {
     pub format: Option<&'static str>,
     pub fixes: Vec<&'static str>,

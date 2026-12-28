@@ -1,10 +1,11 @@
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use crate::proxy::{Failure, Shared, override_model, run};
+use crate::stream;
 use crate::repair::json::parse_lenient;
 use crate::repair::schema::ToolSet;
 
@@ -14,21 +15,12 @@ pub async fn messages(State(state): State<Shared>, headers: HeaderMap, Json(body
     let mut request = to_openai(&body);
     override_model(&state.cfg, &mut request);
     let tools = ToolSet::from_openai(request.get("tools"));
-    match run(&state, &headers, &request, &tools).await {
-        Ok(resp) => {
-            let message = from_openai(&resp, &model);
-            if wants_stream {
-                (
-                    [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
-                    synthesize(&message),
-                )
-                    .into_response()
-            } else {
-                Json(message).into_response()
-            }
-        }
-        Err(Failure { status, body }) => (status, Json(error_body(status, &body))).into_response(),
-    }
+    let result = if wants_stream {
+        stream::respond(state.clone(), headers, request, tools, stream::Anthropic::new(model)).await
+    } else {
+        run(&state, &headers, &request, &tools).await.map(|resp| Json(from_openai(&resp, &model)).into_response())
+    };
+    result.unwrap_or_else(|Failure { status, body }| (status, Json(error_body(status, &body))).into_response())
 }
 
 pub async fn count_tokens(Json(body): Json<Value>) -> Response {
@@ -253,59 +245,6 @@ pub fn from_openai(resp: &Value, model: &str) -> Value {
     })
 }
 
-pub fn synthesize(message: &Value) -> String {
-    let mut out = String::new();
-    let mut emit = |event: &str, data: Value| {
-        out.push_str("event: ");
-        out.push_str(event);
-        out.push_str("\ndata: ");
-        out.push_str(&data.to_string());
-        out.push_str("\n\n");
-    };
-
-    let mut start = message.clone();
-    start["content"] = json!([]);
-    start["stop_reason"] = Value::Null;
-    start["usage"]["output_tokens"] = json!(0);
-    emit("message_start", json!({"type": "message_start", "message": start}));
-
-    for (i, block) in message.get("content").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        match block.get("type").and_then(Value::as_str) {
-            Some("thinking") => {
-                emit("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {
-                    "type": "thinking", "thinking": "", "signature": ""
-                }}));
-                emit("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {
-                    "type": "thinking_delta", "thinking": block.get("thinking").cloned().unwrap_or(json!(""))
-                }}));
-            }
-            Some("tool_use") => {
-                emit("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {
-                    "type": "tool_use", "id": block.get("id"), "name": block.get("name"), "input": {}
-                }}));
-                emit("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {
-                    "type": "input_json_delta", "partial_json": block.get("input").cloned().unwrap_or(json!({})).to_string()
-                }}));
-            }
-            _ => {
-                emit("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}));
-                emit("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {
-                    "type": "text_delta", "text": block.get("text").cloned().unwrap_or(json!(""))
-                }}));
-            }
-        }
-        emit("content_block_stop", json!({"type": "content_block_stop", "index": i}));
-    }
-
-    emit("message_delta", json!({
-        "type": "message_delta",
-        "delta": {"stop_reason": message.get("stop_reason"), "stop_sequence": null},
-        "usage": {"output_tokens": message.pointer("/usage/output_tokens").cloned().unwrap_or(json!(0))}
-    }));
-    emit("message_stop", json!({"type": "message_stop"}));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,21 +298,6 @@ mod tests {
         assert_eq!(m["content"][0], json!({"type": "text", "text": "On it."}));
         assert_eq!(m["content"][1]["input"], json!({"path": "a.rs"}));
         assert_eq!(m["usage"], json!({"input_tokens": 10, "output_tokens": 4}));
-    }
-
-    #[test]
-    fn streams_anthropic_events_in_order() {
-        let m = json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "x", "stop_reason": "tool_use",
-            "content": [{"type": "text", "text": "Hi"}, {"type": "tool_use", "id": "t1", "name": "Read", "input": {"path": "a"}}],
-            "usage": {"input_tokens": 3, "output_tokens": 2}});
-        let s = synthesize(&m);
-        let events: Vec<&str> = s.lines().filter_map(|l| l.strip_prefix("event: ")).collect();
-        assert_eq!(events, [
-            "message_start", "content_block_start", "content_block_delta", "content_block_stop",
-            "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"
-        ]);
-        assert!(s.contains(r#""partial_json":"{\"path\":\"a\"}""#));
-        assert!(s.contains(r#""stop_reason":null"#));
     }
 
     #[test]

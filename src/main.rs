@@ -2,7 +2,7 @@ mod anthropic;
 mod config;
 mod proxy;
 mod repair;
-mod sse;
+mod stream;
 mod telemetry;
 
 use std::sync::Arc;

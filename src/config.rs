@@ -6,6 +6,7 @@ pub struct Config {
     pub upstream: String,
     pub api_key: Option<String>,
     pub fallback_model: Option<String>,
+    pub model: Option<String>,
     pub retries: u32,
     pub log_path: Option<String>,
 }
@@ -18,6 +19,7 @@ impl Config {
             upstream: upstream.trim_end_matches('/').to_string(),
             api_key: env::var("MEND_API_KEY").ok().filter(|k| !k.is_empty()),
             fallback_model: env::var("MEND_FALLBACK_MODEL").ok().filter(|m| !m.is_empty()),
+            model: env::var("MEND_MODEL").ok().filter(|m| !m.is_empty()),
             retries: env::var("MEND_RETRIES").ok().and_then(|r| r.parse().ok()).unwrap_or(1),
             log_path: match env::var("MEND_LOG") {
                 Ok(p) if p.is_empty() || p == "off" => None,

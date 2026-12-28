@@ -109,15 +109,44 @@ fn feedback(resp: &Value, errors: &[String]) -> [Value; 2] {
     ]
 }
 
-pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
+    override_model(&state.cfg, &mut body);
     let tools = ToolSet::from_openai(body.get("tools"));
     if tools.is_empty() {
         return passthrough(&state, &headers, &body).await;
     }
-
-    let started = Instant::now();
     let wants_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let include_usage = body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false);
+    let final_body = match run(&state, &headers, &body, &tools).await {
+        Ok(v) => v,
+        Err(Failure { status, body }) => {
+            return (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();
+        }
+    };
+    if wants_stream {
+        (
+            [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
+            sse::synthesize(&final_body, include_usage),
+        )
+            .into_response()
+    } else {
+        Json(final_body).into_response()
+    }
+}
+
+pub fn override_model(cfg: &Config, body: &mut Value) {
+    if let (Some(m), Some(obj)) = (&cfg.model, body.as_object_mut()) {
+        obj.insert("model".into(), Value::String(m.clone()));
+    }
+}
+
+pub struct Failure {
+    pub status: StatusCode,
+    pub body: String,
+}
+
+pub async fn run(state: &AppState, headers: &HeaderMap, body: &Value, tools: &ToolSet) -> Result<Value, Failure> {
+    let started = Instant::now();
     let model = body.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
 
     let mut request = body.clone();
@@ -134,15 +163,15 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
 
     while attempts <= state.cfg.retries {
         attempts += 1;
-        let raw = match complete(&state, &headers, &request).await {
+        let raw = match complete(state, headers, &request).await {
             Upstream::Ok(v) => v,
             Upstream::Failed(status, text) if attempts == 1 => {
-                return (status, [(header::CONTENT_TYPE, "application/json")], text).into_response();
+                return Err(Failure { status, body: text });
             }
             Upstream::Failed(..) => break,
         };
         let mut fixed = raw.clone();
-        let report = repair_response(&mut fixed, &tools);
+        let report = repair_response(&mut fixed, tools);
         let done = report.errors.is_empty();
         if done {
             last = Some((raw, fixed, report));
@@ -171,9 +200,9 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
                 obj.insert("stream".into(), Value::Bool(false));
                 obj.remove("stream_options");
             }
-            if let Upstream::Ok(raw) = complete(&state, &headers, &req).await {
+            if let Upstream::Ok(raw) = complete(state, headers, &req).await {
                 let mut fixed = raw.clone();
-                let report = repair_response(&mut fixed, &tools);
+                let report = repair_response(&mut fixed, tools);
                 fallback = true;
                 served_by = fb;
                 last = Some((raw, fixed, report));
@@ -182,7 +211,10 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
     }
 
     let Some((raw, fixed, report)) = last else {
-        return error(StatusCode::BAD_GATEWAY, "upstream failed after retries".into());
+        return Err(Failure {
+            status: StatusCode::BAD_GATEWAY,
+            body: json!({"error": {"message": "upstream failed after retries", "type": "mend_error"}}).to_string(),
+        });
     };
     let ok = report.errors.is_empty();
     let outcome = match (ok, attempts > 1 || fallback, report.touched() || first_report.is_some()) {
@@ -215,16 +247,7 @@ pub async fn chat(State(state): State<Shared>, headers: HeaderMap, Json(body): J
     )
     .await;
 
-    let final_body = if ok { fixed } else { raw };
-    if wants_stream {
-        (
-            [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
-            sse::synthesize(&final_body, include_usage),
-        )
-            .into_response()
-    } else {
-        Json(final_body).into_response()
-    }
+    Ok(if ok { fixed } else { raw })
 }
 
 pub async fn models(State(state): State<Shared>, headers: HeaderMap) -> Response {
